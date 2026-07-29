@@ -68,7 +68,7 @@ private:
     // Ring buffer storage
     std::vector<T> buffer_;
 
-    // Prevent False Sharing: Put head and tail on SEPARATE 64-byte cache lines!
+    // Prevent False Sharing: Put head and tail on SEPARATE 64-byte cache lines
     alignas(64) std::atomic<uint64_t> head_{0};
     uint64_t tail_cache_{0}; // Consumer local cache of tail cursor
 
