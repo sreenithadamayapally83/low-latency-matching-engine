@@ -31,6 +31,7 @@ flowchart LR
     style Producer fill:#1e293b,stroke:#38bdf8,color:#f8fafc
     style IPC fill:#0f172a,stroke:#22c55e,color:#f8fafc
     style Consumer fill:#1e293b,stroke:#a855f7,color:#f8fafc
+```
 
 ---
 
@@ -56,4 +57,4 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ./build/matching_engine
-```r
+```
