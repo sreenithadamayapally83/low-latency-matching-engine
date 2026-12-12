@@ -1,55 +1,80 @@
 # Sub-Microsecond C++20 Low-Latency Order Matching Engine
 
-A high-throughput, deterministic, lock-free Limit Order Book and Order Matching Engine built in modern C++20 for high-frequency trading (HFT) applications.
+[![C++20 Low-Latency & Sanitizer CI](https://github.com/sreenithadamayapally83/low-latency-matching-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/sreenithadamayapally83/low-latency-matching-engine/actions/workflows/ci.yml)
+![Language](https://img.shields.io/badge/C%2B%2B-20-blue)
+![Platform](https://img.shields.io/badge/Platform-Windows%20(Win32)%20%7C%20Linux%20(POSIX)-lightgrey)
+![License](https://img.shields.io/badge/License-MIT-green)
 
-Designed with **Kernel Bypass principles**, **Zero-Heap Allocation on the hot path**, and **Hardware CPU Core Pinning** to achieve deterministic sub-microsecond tick-to-trade execution latencies.
-
----
-
-##  Performance Metrics
-
-Benchmarked on modern x86_64 hardware across **1,000,000 orders**:
-
-| Metric | Result |
-| :--- | :--- |
-| **Engine Throughput** | **~14.8 Million orders/sec** |
-| **Mean Latency** | **34.7 nanoseconds** |
-| **P50 Latency (Median)** | **< 1 nanosecond** |
-| **P99.9 Tail Latency** | **180 nanoseconds** |
+A deterministic, lock-free **Limit Order Book and Order Matching Engine** built in modern C++20, engineered with **zero-allocation arena memory pooling**, **cache-line-aligned SPSC lock-free ring buffers**, **intrusive doubly-linked price levels**, and **cross-platform hardware CPU core pinning** (`Win32` & `POSIX`).
 
 ---
 
-##  Architecture & Low-Latency Mechanics
+## System Architecture
 
-### 1. Zero-Allocation Hot Path (`FixedArena`)
-Standard dynamic memory allocations (`malloc`/`new`) introduce OS kernel overhead and non-deterministic latency spikes. This engine uses a pre-allocated fixed-size arena memory pool (`FixedArena`) to allocate and deallocate `Order` structs in exact $O(1)$ time with zero system calls during runtime execution.
+```text
++-------------------------------------------------------------------------+
+|                  Producer / Market Gateway Thread (Core 0)              |
+|   - Emplaces 64B cache-aligned Order structs via SPSCQueue::emplace()   |
++------------------------------------+------------------------------------+
+                                     |  Lock-Free Atomic Ring Buffer
+                                     |  (alignas(64), acquire/release)
+                                     v
++-------------------------------------------------------------------------+
+|               Core Matching Engine Thread (Pinned to Core 1)            |
+|   - Busy-spins with x86 PAUSE (_mm_pause) to avoid OS context switches  |
++------------------------------------+------------------------------------+
+                                     |
+                                     v
++-------------------------------------------------------------------------+
+|               O(1) Price-Time Priority OrderBook<MaxOrders>             |
+|   - Direct-Indexed Price Arrays + Intrusive Doubly-Linked FIFO Queues   |
+|   - Direct order_index_[order_id] Table -> O(1) cancel_order(id)        |
++------------------------------------+------------------------------------+
+                                     |
+                                     v
++-------------------------------------------------------------------------+
+|                 FixedArena<MaxOrders> Pre-Allocated Pool                |
+|   - O(1) free-list allocate() / deallocate() with zero runtime heap     |
++-------------------------------------------------------------------------+
 
-### 2. Lock-Free Single-Writer Ingest (`SPSCQueue`)
-Instead of thread synchronization via mutexes (which cause kernel context switches costing 1,000+ ns), incoming orders enter the core engine thread via a Single-Producer Single-Consumer (SPSC) atomic Ring Buffer based on the LMAX Disruptor pattern. Atomic cursors are cache-line aligned (`alignas(64)`) to completely prevent CPU L1/L2 cache line **false sharing**.
+## Head-to-Head Benchmark Results (1,000,000 Orders)
 
-### 3. Hardware Thread Pinning (`ThreadUtils`)
-Operating system thread schedulers frequently migrate threads across physical CPU cores, causing cache thrashing. The engine thread is bound directly to a dedicated hardware CPU core using `pthread_setaffinity_np` and runs in an active low-power spin-wait loop (`PAUSE` instruction) to avoid kernel context switches.
+Benchmarked back-to-back on identical 1,000,000-order workloads (`Release -O3`, Windows x86_64):
 
-### 4. $O(1)$ Price-Time Priority Order Book (`OrderBook`)
-- **Price Lookup:** Array-indexed direct price levels for $O(1)$ access.
-- **Queue Priority:** Intrusive doubly-linked lists with pointers (`prev`, `next`) embedded directly inside 64-byte cache-aligned `Order` structures, enabling instant $O(1)$ order insertions, matches, and cancellations.
+| Engine Architecture | Throughput (ord/s) | Mean (ns) | P50 (ns) | P90 (ns) | P99 (ns) | P99.9 (ns) | Matched Trades |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **std::mutex + std::map (Heap)** | 2,215,184 | 203.72 | 200 | 200 | 500 | 1,900 | 450,000 |
+| **Lock-Free SPSC + FixedArena** | **7,050,714** | **76.73** | **100** | **100** | **100** | **600** | **450,000** |
+
+- **3.18x Higher Throughput:** Sustains **7.05M orders/sec** vs. **2.22M orders/sec** by eliminating mutex contention and heap node allocations.
+- **5x Lower P99 Latency:** Compresses 99th-percentile matching latency from **500 ns** down to **100 ns** (P99.9 from **1,900 ns** to **600 ns**).
+- **100% Deterministic Execution:** Both engines execute the exact same **450,000 matched trades**.
 
 ---
 
-##  Build & Run Instructions
+## Build, Test & Sanitizer Verification
 
-### Prerequisites
-- **Compiler:** GCC 13+ or Clang 16+ (C++20 support required)
-- **Build System:** CMake 3.20+
-- **Platform:** Linux / WSL2
-
-### Building the Project
 ```bash
-# Clone the repository
-git clone [https://github.com/sreenithadamayapally83/low-latency-matching-engine.git](https://github.com/sreenithadamayapally83/low-latency-matching-engine.git)
-cd low-latency-matching-engine
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
+./build/matching_engine
+```
 
-# Build release target
-mkdir build && cd build
-cmake ..
-make
+### Automated CI Matrix (`.github/workflows/ci.yml`)
+1. **Windows Native (`windows-latest`):** Win32 `SetThreadAffinityMask` + 14 GoogleTests.
+2. **Linux ThreadSanitizer (`-fsanitize=thread`):** Verifies acquire/release ordering across the 200K-message concurrent `SPSCQueue` stress test.
+3. **Linux ASan + UBSan (`-fsanitize=address,undefined`):** Verifies zero out-of-bounds price indexing or memory leaks.
+
+## Bugs Found & Fixed During Verification
+
+1. **Cross-Platform CPU Pinning PAL (`ThreadUtils.hpp`):** Replaced Linux-only `pthread_setaffinity_np` with `#ifdef _WIN32` (`SetThreadAffinityMask`) / `#else` (`pthread_setaffinity_np`).
+2. **Arena Slot Leak on Unfilled Market Orders (`OrderBook.hpp`):** Returned unfilled `OrderType::MARKET` remainders to `FixedArena` via `free_order()`.
+3. **Out-of-Bounds Price Indexing & O(1) Cancellation (`OrderBook.hpp`):** Added price/qty bounds guards and direct-indexed `order_index_` + intrusive list `cancel_order()`.
+4. **Acquire/Release Synchronization Barrier (`main.cpp`):** Upgraded consumer `start_flag.load` to `memory_order_acquire`.
+
+## Scope & Current Limitations
+- Single-instrument order book with integer tick levels `[1, MaxPriceLevels - 1]` and a 1:1 SPSC gateway-to-engine thread topology.
+
+## License
+Released under the [MIT License](LICENSE).

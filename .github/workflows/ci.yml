@@ -1,0 +1,53 @@
+name: C++20 Low-Latency & Sanitizer CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  windows-build-and-test:
+    name: Windows (Win32 Affinity PAL + CTest)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure CMake
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build Engine & GoogleTest Suite
+        run: cmake --build build --config Release
+
+      - name: Run 14 Unit & Concurrency Tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+  linux-tsan:
+    name: Linux GCC + ThreadSanitizer (TSan)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure with ThreadSanitizer
+        run: cmake -B build-tsan -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer -g -O1"
+
+      - name: Build
+        run: cmake --build build-tsan -j$(nproc)
+
+      - name: Run Lock-Free Concurrency Tests under TSan
+        run: ctest --test-dir build-tsan --output-on-failure
+
+  linux-asan-ubsan:
+    name: Linux GCC + AddressSanitizer & UBSan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure with ASan + UBSan
+        run: cmake -B build-asan -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g -O1"
+
+      - name: Build
+        run: cmake --build build-asan -j$(nproc)
+
+      - name: Run Arena & OrderBook Tests under ASan + UBSan
+        run: ctest --test-dir build-asan --output-on-failure
